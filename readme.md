@@ -152,6 +152,8 @@ python detector/prepare_tt100k.py --neg-ratio 0.2 --min-count 100
 
 ## 指标
 
+### 德国数据集（GTSDB + GTSRB）
+
 检测（102 张验证图、163 个框）：
 
 | Precision | Recall | mAP50 | mAP50-95 |
@@ -159,6 +161,22 @@ python detector/prepare_tt100k.py --neg-ratio 0.2 --min-count 100
 | 0.953     | 0.987  | 0.991 | 0.883    |
 
 分类的验证结果见 `pipeline/Classifier_metrics.py`。当前分类权重来自上游，其训练数据与本地验证集高度重合，准确率偏乐观，重训后应重新统计。
+
+### 中国数据集（TT100K，86 类）
+
+检测（单类，最优 epoch 76）：
+
+| Precision | Recall | mAP50 | mAP50-95 |
+| --------- | ------ | ----- | -------- |
+| 0.930     | 0.904  | 0.944 | 0.684    |
+
+分类（验证集，80/20 划分）：
+
+| 指标 | 数值 |
+| ---- | ---- |
+| 准确率 | 98.3% |
+
+权重：检测 `runs/detect/tt100k_run1/weights/best.pt`，分类 `output/tt100k.pth`。
 
 ## 已删除的上游文件
 
