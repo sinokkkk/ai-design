@@ -26,12 +26,33 @@ def clahe_rgb(img_bgr):
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 
+# 数据集预设：检测权重 / 分类权重 / 类别表 / 类别数
+DATASETS = {
+    "german": {
+        "name": "德国 GTSDB+GTSRB",
+        "det": "runs/detect/train2/weights/best.pt",
+        "cls": "output/trafficsignnet_v2.pth",
+        "signnames": "classifier/signnames.csv",
+        "num_classes": 43,
+    },
+    "china": {
+        "name": "中国 TT100K",
+        "det": "runs/detect/tt100k_run1/weights/best.pt",
+        "cls": "output/tt100k.pth",
+        "signnames": "classifier/signnames_tt100k.csv",
+        "num_classes": 86,
+    },
+}
+
+
 class Recognizer:
-    def __init__(self, det_weights=None, cls_weights=None, signnames=None,
-                 num_classes=43, device="auto"):
-        det_weights = det_weights or ROOT / "runs/detect/train2/weights/best.pt"
-        cls_weights = cls_weights or ROOT / "output/trafficsignnet_v2.pth"
-        signnames = signnames or ROOT / "classifier/signnames.csv"
+    def __init__(self, preset="german", det_weights=None, cls_weights=None,
+                 signnames=None, num_classes=None, device="auto"):
+        cfg = DATASETS.get(preset, DATASETS["german"])
+        det_weights = det_weights or ROOT / cfg["det"]
+        cls_weights = cls_weights or ROOT / cfg["cls"]
+        signnames = signnames or ROOT / cfg["signnames"]
+        num_classes = num_classes or cfg["num_classes"]
 
         self.device = get_device(device)
         self.detector = YOLO(str(det_weights))

@@ -27,7 +27,7 @@ if sys.platform == "win32":
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from gui.worker import Recognizer  # noqa: E402
+from gui.worker import Recognizer, DATASETS  # noqa: E402
 
 IMG_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".ppm", ".webp")
 VIDEO_EXTS = (".mp4", ".avi", ".mov", ".mkv")
@@ -45,6 +45,7 @@ class App:
         self.root.geometry(f"{int(1180 * self.scale)}x{int(720 * self.scale)}")
 
         self.recognizer = None
+        self.preset = "german"
         self.image_path = None
         self.video_path = None
         self.result_img = None
@@ -67,6 +68,17 @@ class App:
         ttk.Button(top, text="选择视频", command=self.choose_video).pack(side="left", padx=self.px(4))
         ttk.Button(top, text="开始识别", command=self.start).pack(side="left", padx=self.px(4))
         ttk.Button(top, text="保存结果", command=self.save_result).pack(side="left", padx=self.px(4))
+
+        ttk.Label(top, text="数据集").pack(side="left", padx=(self.px(16), self.px(4)))
+        self.preset_var = tk.StringVar(value="german")
+        preset_names = {k: v["name"] for k, v in DATASETS.items()}
+        self.preset_box = ttk.Combobox(
+            top, state="readonly", width=16,
+            values=list(preset_names.values()),
+        )
+        self.preset_box.pack(side="left")
+        self.preset_box.set(preset_names["german"])
+        self.preset_box.bind("<<ComboboxSelected>>", self._switch_preset)
 
         ttk.Label(top, text="置信度").pack(side="left", padx=(self.px(16), self.px(4)))
         self.conf_var = tk.DoubleVar(value=0.25)
@@ -100,6 +112,20 @@ class App:
 
     def _set_status(self, text):
         self.status.config(text=text)
+
+    def _switch_preset(self, event=None):
+        name_to_key = {v["name"]: k for k, v in DATASETS.items()}
+        key = name_to_key.get(self.preset_box.get(), "german")
+        if key == self.preset and self.recognizer is not None:
+            return
+        self.preset = key
+        self.recognizer = None
+        self._set_status(f"已切换数据集，下次识别时加载 {DATASETS[key]['name']} 模型")
+
+    def _ensure_recognizer(self):
+        if self.recognizer is None:
+            self._set_status(f"加载 {DATASETS[self.preset]['name']} 模型中…")
+            self.recognizer = Recognizer(preset=self.preset)
 
     def choose_image(self):
         path = filedialog.askopenfilename(
@@ -149,8 +175,7 @@ class App:
 
     def _run_job(self, path, kind, conf):
         try:
-            if self.recognizer is None:
-                self.recognizer = Recognizer()
+            self._ensure_recognizer()
             t0 = time.time()
 
             if kind == "image":

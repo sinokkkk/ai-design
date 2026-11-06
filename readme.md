@@ -176,6 +176,13 @@ python detector/prepare_tt100k.py --neg-ratio 0.2 --min-count 100
 | ---- | ---- |
 | 准确率 | 98.3% |
 
+测试集实评（200 张图、519 个标志）：
+
+| 指标 | 数值 |
+| ---- | ---- |
+| 检测召回（IoU≥0.5） | 93.8% |
+| 分类准确率（匹配上的框） | 97.5% |
+
 权重：检测 `runs/detect/tt100k_run1/weights/best.pt`，分类 `output/tt100k.pth`。
 
 ## 已删除的上游文件
