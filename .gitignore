@@ -23,8 +23,12 @@ yolov8n.pt
 yolov8*.pt
 yolo11*.pt
 
-# 训练过程文件，最终权重单独加入
-runs/
+# 只保留交付用的检测权重
+runs/**
+!runs/**/
+!runs/detect/train2/weights/best.pt
+!runs/detect/tt100k_run1/weights/best.pt
+detector/data_tt100k.yaml
 
 # 上游原始 Keras 权重，已被转成 .pth
 output/upstream/*.keras
@@ -38,3 +42,7 @@ splits/
 *.log
 tmp/
 _temp/
+
+# 网络结构图（脚本可重新生成）
+classifier/trafficsignnet_architecture.png
+classifier/trafficsignnet_architecture.svg

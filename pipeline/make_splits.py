@@ -1,12 +1,4 @@
-"""按类别分层划分训练集/验证集/测试集，产出 CSV 清单，供报告里的指标使用。
-
-用法：
-    python pipeline/make_splits.py
-    python pipeline/make_splits.py --data-root /root/autodl-tmp/dataset/tt100k_cls --out-dir splits_tt100k
-
-输出：
-    splits/train.csv、val.csv、test.csv，列为 path,label
-"""
+"""导出按类别随机划分的样本清单。TT100K 已按原图划分，无需运行此脚本。"""
 import argparse
 import csv
 import sys
@@ -35,6 +27,8 @@ def main():
     root = Path(args.data_root) if args.data_root else dataset_root(args.dataset_root) / "gtsrb_train/GTSRB/Training"
     if not root.exists():
         raise FileNotFoundError(f"找不到数据目录: {root}")
+    if (root / "train").is_dir():
+        raise ValueError("该目录已按原图划分，无需再次拆分")
     paths, labels = [], []
     for idx, d in enumerate(sorted([x for x in root.iterdir() if x.is_dir()])):
         for f in d.iterdir():

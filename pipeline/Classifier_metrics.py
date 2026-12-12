@@ -16,23 +16,14 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from classifier.model_torch import TrafficSignNet
-from config import dataset_root, pick_device
+from classifier.preprocess import preprocess
+from config import DATASETS, dataset_root, load_labels, pick_device
 
-MODEL_PATH = Path("output/trafficsignnet_v2.pth")
-
-IMG_SIZE = (64, 64)
+PRESET = DATASETS["german"]
 SEED = 42
 BATCH = 256
 SPEED_LIMIT_CLASSES = {0, 1, 2, 3, 4, 5, 7, 8}
 IMG_EXTS = (".ppm", ".png", ".jpg", ".jpeg", ".bmp")
-
-
-def clahe_rgb(img_bgr):
-    lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
-    l, a, b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    lab = cv2.merge((clahe.apply(l), a, b))
-    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 
 def load_gtsrb(data_root):
@@ -41,16 +32,13 @@ def load_gtsrb(data_root):
         if not class_dir.is_dir() or not class_dir.name.isdigit():
             continue
         class_id = int(class_dir.name)
-        for img_path in class_dir.iterdir():
+        for img_path in sorted(class_dir.iterdir()):
             if img_path.suffix.lower() not in IMG_EXTS:
                 continue
             img = cv2.imread(str(img_path))
             if img is None:
                 continue
-            img = clahe_rgb(img)
-            img = cv2.resize(img, IMG_SIZE, interpolation=cv2.INTER_AREA)
-            img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype("float32") / 255.0
-            X.append(img)
+            X.append(preprocess(img))
             y.append(class_id)
     return np.array(X, dtype=np.float32), np.array(y, dtype=np.int64)
 
@@ -70,9 +58,8 @@ def main():
     p.add_argument("--data-root", default=None,
                    help="GTSRB 类别根目录，默认 <dataset-root>/gtsrb_train/GTSRB/Training")
     p.add_argument("--dataset-root", default=None)
-    p.add_argument("--model", default=str(MODEL_PATH))
+    p.add_argument("--model", default=PRESET["cls"])
     p.add_argument("--device", default="auto")
-    p.add_argument("--num-classes", type=int, default=43)
     args = p.parse_args()
 
     data_root = Path(args.data_root) if args.data_root else dataset_root(args.dataset_root) / "gtsrb_train/GTSRB/Training"
@@ -91,7 +78,7 @@ def main():
     )
     print(f"验证集: {X_val.shape}")
 
-    model = TrafficSignNet(num_classes=args.num_classes)
+    model = TrafficSignNet(num_classes=len(load_labels(PRESET["signnames"])))
     model.load_state_dict(torch.load(args.model, map_location="cpu"))
     model.to(device)
 

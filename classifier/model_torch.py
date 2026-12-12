@@ -3,7 +3,7 @@ import torch.nn as nn
 
 
 def conv_bn_block(cin, cout, dropout):
-    """两个 Conv-BN-ReLU + MaxPool + Dropout，和 Keras 版本一一对应。"""
+    """两次卷积后做最大池化和随机失活。"""
     return nn.Sequential(
         nn.Conv2d(cin, cout, 3, padding=1, bias=False),
         nn.BatchNorm2d(cout),
@@ -17,7 +17,7 @@ def conv_bn_block(cin, cout, dropout):
 
 
 class TrafficSignNet(nn.Module):
-    """对应 output/trafficsignnet_v2.keras，输入 64x64x3 RGB，输出 43 类 logits。"""
+    """输入 64×64 的 RGB 图像，输出各类别的分数。"""
 
     def __init__(self, num_classes=43):
         super().__init__()

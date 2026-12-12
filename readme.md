@@ -1,201 +1,62 @@
 # 交通标志检测与识别
 
-基于 YOLOv8 与 CNN 的两阶段交通标志识别系统。先用 YOLOv8 在道路图像中定位交通标志，再把检测框裁出来交给 CNN 判断具体类别，最后在原图上标出位置和名称。
+YOLOv8 找出道路图像中的标志，CNN 识别每个框里的类别。图片、视频和 TT100K 评估共用 `pipeline/recognizer.py`。
 
-检测在 GTSDB 上训练，分类在 GTSRB 上训练。全部模型用 PyTorch 运行。
+## 运行
 
-## 运行环境
-
-Python 3.11，PyTorch。设备和数据路径都从命令行传入，不写死在代码里。
-
-安装依赖（conda 环境，以 AutoDL 上为例）：
-
-```bash
-conda create -n aidedesign python=3.11 -y
-conda activate aidedesign
-# AutoDL 镜像一般已带 CUDA 版 torch，没带时按官网命令单独装
-pip install ultralytics opencv-python numpy pandas scikit-learn pillow
-```
-
-本机用 Intel 核显加速：
+在项目根目录执行命令。本机使用 `E:/Anaconda/envs/torch-xpu/python.exe`，AutoDL 使用 `traffic` 环境。依赖有 PyTorch、torchvision、ultralytics、OpenCV、NumPy、Pillow、scikit-learn 和 tqdm。
 
 ```bash
 E:/Anaconda/envs/torch-xpu/python.exe gui/app.py
+E:/Anaconda/envs/torch-xpu/python.exe pipeline/infer_detect_classify.py --dataset china --image F:/ai-design/dataset/tt100k/data/test/32773.jpg
 ```
 
-## 数据路径
+界面可以选择图片或视频。视频会自动写入 `output/pred_原文件名.mp4`，右侧列表对应预览帧。单图结果默认保存在 `output/`。绘图在 Windows 使用微软雅黑，在 Linux 使用 Noto Sans CJK。
 
-优先级从高到低：
+单图命令用 `--dataset china` 或 `--dataset german` 选择模型，默认 german。权重和类别表都在 `config.py` 的 `DATASETS` 中指定，类别数由表中行数决定。
 
-1. 命令行 `--data-root` / `--dataset-root`
-2. 环境变量 `DATASET_ROOT`
-3. 项目上一级的 `dataset/` 目录
+| 数据集 | 检测权重 | 分类权重 | 类别表 |
+| --- | --- | --- | --- |
+| TT100K | `runs/detect/tt100k_run1/weights/best.pt` | `output/tt100k.pth` | `classifier/signnames_tt100k.csv` |
+| GTSDB + GTSRB | `runs/detect/train2/weights/best.pt` | `output/trafficsignnet_v2.pth` | `classifier/signnames.csv` |
 
-所以本机不用改代码，AutoDL 上只要设一次：
+## 评估 TT100K
+
+评估直接读取 `tt100k/data/annotations.json` 和官方 `test/` 原图，无需先生成训练集。
 
 ```bash
-export DATASET_ROOT=/root/autodl-tmp/dataset
+E:/Anaconda/envs/torch-xpu/python.exe pipeline/evaluate_tt100k.py --dataset-root F:/ai-design/dataset
 ```
 
-## 设备
+- 检测统计全部标志。按置信度从高到低匹配，每个真实框最多匹配一次。Precision 和 Recall 使用 0.25 的检测阈值，要求预测框和真实框的交并比（IoU）至少为 0.5。
+- mAP 使用置信度不低于 0.001 的候选框，按 101 个召回率点计算插值 AP。mAP50-95 对 0.50 到 0.95 的十个 IoU 阈值取平均。
+- 分类准确率只看成功匹配且在类别表内的标志，统计第一候选是否正确。
+- 端到端召回率只计入位置和类别都正确、且已确认的结果，分别以表内标志数和全部标志数为分母。最高分类概率低于 0.5 时显示“待确认”。这是暂定阈值，不能据此判断标志一定属于表外类别。
+- FPS 统计检测和分类耗时，排除读图、绘图和指标计算。
 
-训练和推理脚本统一用 `--device` 指定，默认 `auto`：
+## 重新训练 TT100K
 
-| 参数 | 用途 |
-| ---- | ---- |
-| `auto` | 自动选 xpu → cuda → cpu |
-| `--device 0` | 检测训练用，交给 ultralytics 识别 GPU 序号 |
-| `--device cuda:0` | 分类训练和推理用 |
-| `--device xpu:0` | 本机 Intel 核显 |
-| `--device cpu` | 纯 CPU |
-
-## 目录结构
-
-```
-German-Traffic_sign_Detection/
-├── classifier/
-│   ├── model_torch.py              # CNN 网络结构（4 卷积块 + 全连接）
-│   ├── train_classifier_torch.py   # 分类训练脚本
-│   ├── convert_keras_to_torch.py   # 旧 Keras 权重转 PyTorch
-│   └── signnames.csv               # 43 类名称表
-├── detector/
-│   ├── convert_gtsdb_to_yolo.py    # GTSDB 标注转 YOLO 格式
-│   ├── convert_ppm_to_png.py       # ppm 转 png（ultralytics 不支持 ppm）
-│   ├── data.yaml                   # 检测数据集配置
-│   └── train_detector.py           # 检测训练脚本
-├── pipeline/
-│   ├── infer_detect_classify.py    # 命令行单图推理
-│   ├── metrics_extraction.py       # 检测指标
-│   ├── Classifier_metrics.py       # 分类指标
-│   └── make_splits.py              # 按类别分层划分数据集
-├── gui/
-│   ├── app.py                      # 图形界面
-│   └── worker.py                   # 推理封装
-├── output/
-│   ├── trafficsignnet_v2.pth       # 分类权重
-│   └── upstream/                   # 上游原始 Keras 权重（仅存档）
-├── runs/detect/train2/weights/best.pt  # 检测权重
-└── test_images/                    # 测试图片
-```
-
-## 使用
-
-单张图片：
+原始数据放在 `tt100k/data/`，目录下应有 `annotations.json`、`train/`、`test/` 和 `other/`。下面的 AutoDL 示例使用新目录和新权重名，保留中期结果。
 
 ```bash
-E:/Anaconda/envs/torch-xpu/python.exe pipeline/infer_detect_classify.py --image test_images/test_image_1.png
+conda activate traffic
+python detector/prepare_tt100k.py --dataset-root /root/autodl-tmp/dataset --out /root/autodl-tmp/dataset/tt100k_yolo_v2 --cls-out /root/autodl-tmp/dataset/tt100k_cls_v2
+python detector/train_detector.py --data detector/data_tt100k.yaml --name tt100k_run2 --device 0
+python classifier/train_classifier_torch.py --data-root /root/autodl-tmp/dataset/tt100k_cls_v2 --out output/tt100k_v2.pth --device cuda:0
 ```
 
-结果保存在 `output/pred_<文件名>.png`。
+准备脚本从官方训练图中随机抽取 10% 做验证，固定随机种子为 42。同一张原图及其裁剪图属于同一组。`other/` 中有标注的图加入训练，空图按训练正样本数的 20% 抽取。官方测试图只用于评估。输出目录需为空。
 
-图形界面：
+检测保留所有标注框。分类默认沿用 86 类表。显式传入 `--min-count` 会按训练集样本数重新选类，结果不保证仍有 86 类。分类目录下的 `signnames_tt100k.csv` 记录这次训练的类别顺序。使用新模型前，在 `config.py` 中一起更新两份权重和对应的类别表路径。
 
-```bash
-E:/Anaconda/envs/torch-xpu/python.exe gui/app.py
-```
+## 中期记录
 
-支持选择图片或视频、调整置信度、查看每个标志的类别和置信度、保存结果。
+旧版 TT100K 检测验证集包含官方测试图，分类裁剪图也曾混合划分。下表仅保留当时的实验记录。独立测试需要按新划分重新训练两个模型。
 
-## 训练
+| 项目 | 中期结果 |
+| --- | --- |
+| 检测验证集 P / R / mAP50 / mAP50-95 | 0.930 / 0.904 / 0.944 / 0.684 |
+| 分类验证准确率 | 98.3% |
+| 抽取 200 张图、519 个标志 | 检测召回 93.8%，匹配框分类准确率 97.5% |
 
-### 检测
-
-```bash
-python detector/convert_gtsdb_to_yolo.py
-python detector/convert_ppm_to_png.py
-python detector/train_detector.py
-
-# 中国数据集
-python detector/prepare_tt100k.py
-python detector/train_detector.py --data detector/data_tt100k.yaml --name tt100k_run1
-```
-
-`train_detector.py` 支持 `--data` `--weights` `--imgsz` `--epochs` `--batch` `--device` `--name`。
-
-### 分类
-
-数据需按类别分文件夹：`<data-root>/00000/*.ppm`、`<data-root>/00001/*.ppm` …
-
-```bash
-python classifier/train_classifier_torch.py                # 默认 GTSRB
-python classifier/train_classifier_torch.py --data-root /root/autodl-tmp/dataset/tt100k_cls --out output/tt100k.pth
-```
-
-类别数从目录自动读取，换数据集只改 `--data-root`。
-
-## 数据集
-
-- GTSDB：900 张 1360×800 道路全景图，训练集 600 张带标注，标注格式 `文件名;左;上;右;下;类别`。
-- GTSRB：43 类交通标志局部图。
-- TT100K：清华-腾讯中国交通标志数据集，16811 张，182 类细类。
-
-本机放在 `F:/ai-design/dataset`，AutoDL 上通过 `DATASET_ROOT` 指定。
-
-当前使用的 GTSRB 是 IJCNN 2011 竞赛训练子集，共 26640 张，不是官方 Final Training 的 39209 张。
-
-### TT100K 下载
-
-```bash
-mkdir -p ~/autodl-tmp/dataset/tt100k
-curl -L -o ~/autodl-tmp/dataset/tt100k/data.zip \
-  https://cg.cs.tsinghua.edu.cn/traffic-sign/data_model_code/data.zip
-unzip -q ~/autodl-tmp/dataset/tt100k/data.zip -d ~/autodl-tmp/dataset/tt100k
-```
-
-解压后目录为 `tt100k/data/`，含 `annotations.json` 和 `train/ test/ other/`。
-
-`prepare_tt100k.py` 会生成单类 YOLO 检测集（含负样本）和按类别裁剪的分类图：
-
-```bash
-python detector/prepare_tt100k.py --neg-ratio 0.2 --min-count 100
-```
-
-## 指标
-
-### 德国数据集（GTSDB + GTSRB）
-
-检测（102 张验证图、163 个框）：
-
-| Precision | Recall | mAP50 | mAP50-95 |
-| --------- | ------ | ----- | -------- |
-| 0.953     | 0.987  | 0.991 | 0.883    |
-
-分类的验证结果见 `pipeline/Classifier_metrics.py`。当前分类权重来自上游，其训练数据与本地验证集高度重合，准确率偏乐观，重训后应重新统计。
-
-### 中国数据集（TT100K，86 类）
-
-检测（单类，最优 epoch 76）：
-
-| Precision | Recall | mAP50 | mAP50-95 |
-| --------- | ------ | ----- | -------- |
-| 0.930     | 0.904  | 0.944 | 0.684    |
-
-分类（验证集，80/20 划分）：
-
-| 指标 | 数值 |
-| ---- | ---- |
-| 准确率 | 98.3% |
-
-测试集实评（200 张图、519 个标志）：
-
-| 指标 | 数值 |
-| ---- | ---- |
-| 检测召回（IoU≥0.5） | 93.8% |
-| 分类准确率（匹配上的框） | 97.5% |
-
-权重：检测 `runs/detect/tt100k_run1/weights/best.pt`，分类 `output/tt100k.pth`。
-
-## 已删除的上游文件
-
-原仓库是 TensorFlow/Keras 实现，本项目改为纯 PyTorch，删除了以下脚本和文件。为便于溯源，保留记录：
-
-| 原文件 | 说明 | 替代 |
-| ------ | ---- | ---- |
-| `classifier/train_classifier.py` | Keras 分类训练（初版，3 层卷积） | `classifier/train_classifier_torch.py` |
-| `classifier/train_classifier_v2.py` | Keras 分类训练（改进版，4 卷积块） | 同上 |
-| `pipeline/detect_image_sign.py` | Keras 推理，写死 32×32 输入 | `pipeline/infer_detect_classify.py` |
-| `pipeline/classifier_alone test.py` | Keras 单图分类，同上问题 | 同上 |
-| `output/trafficsignnet.keras` | 初版分类权重 | 移至 `output/upstream/` |
-| `output/trafficsignnet_v2.keras` | 改进版分类权重，现有 `.pth` 的来源 | 移至 `output/upstream/` |
-| `runs/detect/train/` | 与 `train2` 完全相同的权重副本 | 保留 `train2` |
-| `debug_crop.png` | 调试时输出的裁剪图 | 无 |
+GTSDB 检测验证结果为 0.953 / 0.987 / 0.991 / 0.883。GTSRB 使用 26,640 张竞赛子集，现有分类权重来自上游转换，与本地验证数据有重合。

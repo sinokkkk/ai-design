@@ -1,16 +1,9 @@
-"""把 TT100K 转成本项目要的两种格式。
-
-1. 检测：单类 YOLO 数据集（images/labels 的 train/val）
-2. 分类：按类别码裁好的小图，供 train_classifier_torch.py 直接使用
-
-前提：已解压 data.zip，目录里有 annotations.json 和 train/ test/ other/ 三个图像文件夹。
-
-用法：
-    python detector/prepare_tt100k.py --tt100k-root F:/ai-design/dataset/tt100k/data
-"""
+"""按原图划分 TT100K，生成单类检测集和分类裁剪图。"""
 import argparse
+import csv
 import json
 import os
+import random
 import shutil
 import sys
 from collections import Counter
@@ -20,187 +13,132 @@ import cv2
 from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config import dataset_root  # noqa: E402
-
-# 按类别码前缀生成中文名，无法确定具体含义的保留编码
-FAMILY = {
-    "pl": ("限速{}km/h", "pl"),
-    "il": ("最低限速{}km/h", "il"),
-    "ph": ("限高{}米", "ph"),
-    "pw": ("限宽{}米", "pw"),
-    "pm": ("限重{}吨", "pm"),
-    "p": ("禁令标志", None),
-    "w": ("警告标志", None),
-    "i": ("指示标志", None),
-}
+from config import DATASETS, PROJECT_ROOT, dataset_root, load_labels
 
 
-def code_to_name(code):
-    for prefix in ("pl", "il", "ph", "pw", "pm"):
-        if code.startswith(prefix) and code != prefix:
-            num = code[len(prefix):]
-            fmt = FAMILY[prefix][0]
-            return fmt.format(num)
-    head = code[0]
-    if head in FAMILY:
-        return f"{FAMILY[head][0]}-{code}"
-    return code
+def split_images(images, val_ratio, neg_ratio):
+    """官方 test 留给独立评估。带标注的 other 参与训练，空图只作训练负样本。"""
+    train, extra, negatives = [], [], []
+    for info in sorted(images.values(), key=lambda item: item["id"]):
+        if info["path"].startswith("train/"):
+            train.append(info)
+        elif info["path"].startswith("other/"):
+            if info["objects"]:
+                extra.append(info)
+            else:
+                negatives.append(info)
+
+    rng = random.Random(42)
+    rng.shuffle(train)
+    n_val = int(len(train) * val_ratio)
+    val = train[:n_val]
+    train = train[n_val:] + extra
+    n_neg = int(sum(bool(info["objects"]) for info in train) * neg_ratio)
+    rng.shuffle(negatives)
+    return {"train": train + negatives[:n_neg], "val": val}
 
 
-def link_or_copy(src, dst):
-    """优先硬链接，跨盘或失败时复制，省磁盘空间。"""
-    if dst.exists():
-        return
+def class_labels(train, min_count):
+    """默认沿用已发布的类别编号。按数量筛选时只统计训练图。"""
+    labels = load_labels(DATASETS["china"]["signnames"])
+    if min_count is None:
+        return labels
+
+    counts = Counter(obj["category"] for info in train for obj in info["objects"])
+    names = {row["Code"]: row["SignName"] for row in labels}
+    codes = sorted(code for code, count in counts.items() if count >= min_count)
+    return [
+        {"ClassId": i, "Code": code, "SignName": names.get(code, code)}
+        for i, code in enumerate(codes)
+    ]
+
+
+def prepare_image(root, info, out, split, crop_dir, codes):
+    src = root / info["path"]
+    image = cv2.imread(str(src))
+    if image is None:
+        raise OSError(f"无法读取图片 {src}")
+    h, w = image.shape[:2]
+    dst = out / "images" / split / src.name
     try:
         os.link(src, dst)
     except OSError:
         shutil.copy2(src, dst)
 
+    lines = []
+    for i, obj in enumerate(info["objects"]):
+        box = obj["bbox"]
+        x1, y1 = max(0, box["xmin"]), max(0, box["ymin"])
+        x2, y2 = min(w, box["xmax"]), min(h, box["ymax"])
+        if x2 <= x1 or y2 <= y1:
+            continue
+
+        # 检测保留所有标志，分类只裁剪类别表内的标志。
+        lines.append(
+            f"0 {(x1 + x2) / (2 * w):.6f} {(y1 + y2) / (2 * h):.6f} "
+            f"{(x2 - x1) / w:.6f} {(y2 - y1) / h:.6f}"
+        )
+        code = obj["category"]
+        if crop_dir is not None and code in codes:
+            crop = image[int(y1):int(y2), int(x1):int(x2)]
+            path = crop_dir / code / f"{src.stem}_{i}.jpg"
+            if crop.size and not cv2.imwrite(str(path), crop):
+                raise OSError(f"无法保存裁剪图 {path}")
+
+    label = out / "labels" / split / f"{src.stem}.txt"
+    label.write_text("\n".join(lines), encoding="utf-8")
+
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--tt100k-root", default=None,
-                   help="包含 annotations.json 的 data 目录，默认 <dataset-root>/tt100k/data")
-    p.add_argument("--dataset-root", default=None)
-    p.add_argument("--out", default=None, help="检测集输出，默认 <dataset-root>/tt100k_yolo")
-    p.add_argument("--cls-out", default=None, help="分类图输出，默认 <dataset-root>/tt100k_cls")
-    p.add_argument("--min-count", type=int, default=100, help="少于这个数量的类别丢弃")
-    p.add_argument("--val-ratio", type=float, default=0.1, help="从 train 里划多少做验证集")
-    p.add_argument("--neg-ratio", type=float, default=0.2,
-                   help="负样本（无标志图）占训练正样本的比例，0 表示不用")
-    p.add_argument("--yaml-out", default=None,
-                   help="检测配置输出路径，默认 detector/data_tt100k.yaml")
-    p.add_argument("--skip-cls", action="store_true",
-                   help="只重生成检测集和配置，跳过分类裁剪图（已裁过时用）")
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--dataset-root", type=Path)
+    p.add_argument("--tt100k-root", type=Path, help="包含 annotations.json 的目录")
+    p.add_argument("--out", type=Path, help="检测集输出目录")
+    p.add_argument("--cls-out", type=Path, help="分类集输出目录")
+    p.add_argument("--min-count", type=int, help="按训练样本数重新筛选类别，默认使用固定类别表")
+    p.add_argument("--val-ratio", type=float, default=0.1)
+    p.add_argument("--neg-ratio", type=float, default=0.2)
+    p.add_argument("--yaml-out", type=Path, default=PROJECT_ROOT / "detector/data_tt100k.yaml")
+    p.add_argument("--skip-cls", action="store_true", help="只生成检测集")
     args = p.parse_args()
 
     ds = dataset_root(args.dataset_root)
-    root = Path(args.tt100k_root) if args.tt100k_root else ds / "tt100k/data"
-    if not (root / "annotations.json").exists():
-        raise FileNotFoundError(f"{root} 下没有 annotations.json")
-    ann = json.loads((root / "annotations.json").read_text(encoding="utf-8"))
+    root = args.tt100k_root or ds / "tt100k/data"
+    out = args.out or ds / "tt100k_yolo"
+    cls_out = args.cls_out or ds / "tt100k_cls"
+    for folder in ([out] if args.skip_cls else [out, cls_out]):
+        if folder.exists() and any(folder.iterdir()):
+            raise FileExistsError(f"{folder} 已有数据，请指定新的输出目录")
 
-    counts = Counter()
-    for info in ann["imgs"].values():
-        for o in info.get("objects", []):
-            counts[o["category"]] += 1
-    keep = {c for c, n in counts.items() if n >= args.min_count}
-    print(f"类别总数 {len(counts)}，保留 {len(keep)} 类（>= {args.min_count} 个样本）")
+    images = json.loads((root / "annotations.json").read_text(encoding="utf-8"))["imgs"]
+    splits = split_images(images, args.val_ratio, args.neg_ratio)
+    labels = [] if args.skip_cls else class_labels(splits["train"], args.min_count)
+    codes = {row["Code"] for row in labels}
 
-    out = Path(args.out) if args.out else ds / "tt100k_yolo"
-    cls_out = Path(args.cls_out) if args.cls_out else ds / "tt100k_cls"
-    for split in ("train", "val"):
-        (out / "images" / split).mkdir(parents=True, exist_ok=True)
-        (out / "labels" / split).mkdir(parents=True, exist_ok=True)
+    for split, records in splits.items():
+        (out / "images" / split).mkdir(parents=True)
+        (out / "labels" / split).mkdir(parents=True)
+        crop_dir = None if args.skip_cls else cls_out / split
+        if crop_dir is not None:
+            for code in codes:
+                (crop_dir / code).mkdir(parents=True)
+        for info in tqdm(records, desc=split):
+            prepare_image(root, info, out, split, crop_dir, codes)
 
-    # 按文件编号排序后取前 val_ratio 做验证，保证每次划分一致
-    ids = sorted(ann["imgs"].keys(), key=lambda k: int(k))
-    train_ids = [i for i in ids if ann["imgs"][i]["path"].startswith("train/")]
-    n_val = int(len(train_ids) * args.val_ratio)
-    val_set = set(train_ids[:n_val])
+    if not args.skip_cls:
+        with (cls_out / "signnames_tt100k.csv").open("w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=["ClassId", "Code", "SignName"])
+            writer.writeheader()
+            writer.writerows(labels)
+        print(f"分类集 {cls_out}，共 {len(labels)} 类")
 
-    stat = Counter()
-
-    for img_id in tqdm(ids, desc="生成检测集"):
-        info = ann["imgs"][img_id]
-        rel = info["path"]
-
-        # 有标注的图全部参与，包括 other/ 里那批带框的图，否则稀疏类别裁不出图
-        objects = info.get("objects", [])
-        if not objects:
-            continue
-
-        src = root / rel
-        if not src.exists():
-            stat["missing_img"] += 1
-            continue
-
-        img = cv2.imread(str(src))
-        if img is None:
-            stat["unreadable"] += 1
-            continue
-        h, w = img.shape[:2]
-
-        split = "val" if (rel.startswith("test/") or img_id in val_set) else "train"
-        stem = Path(rel).stem
-        name = f"{stem}.jpg"
-
-        link_or_copy(src, out / "images" / split / name)
-
-        lines = []
-        for k, o in enumerate(objects):
-            b = o["bbox"]
-            x1, y1 = max(0.0, b["xmin"]), max(0.0, b["ymin"])
-            x2, y2 = min(float(w), b["xmax"]), min(float(h), b["ymax"])
-            if x2 <= x1 or y2 <= y1:
-                continue
-            # 单类检测，全部记作 0
-            lines.append(
-                f"0 {((x1 + x2) / 2) / w:.6f} {((y1 + y2) / 2) / h:.6f} "
-                f"{(x2 - x1) / w:.6f} {(y2 - y1) / h:.6f}"
-            )
-
-            # 分类裁剪图只保留样本足够的类别
-            if args.skip_cls or o["category"] not in keep:
-                continue
-            code = o["category"]
-            cdir = cls_out / code
-            cdir.mkdir(parents=True, exist_ok=True)
-            crop = img[int(y1):int(y2), int(x1):int(x2)]
-            if crop.size:
-                cv2.imwrite(str(cdir / f"{stem}_{k}.jpg"), crop)
-                stat["crops"] += 1
-
-        if not lines:
-            continue
-        (out / "labels" / split / f"{stem}.txt").write_text("\n".join(lines), encoding="utf-8")
-        stat[f"imgs_{split}"] += 1
-
-    # 负样本：other/ 里没有标注的图，标签留空，教模型别乱框
-    if args.neg_ratio > 0:
-        pos_train = stat["imgs_train"]
-        limit = int(pos_train * args.neg_ratio)
-        neg_count = 0
-        for img_id in ids:
-            info = ann["imgs"][img_id]
-            rel = info["path"]
-            if not rel.startswith("other/") or info.get("objects"):
-                continue
-            if neg_count >= limit:
-                break
-            src = root / rel
-            if not src.exists():
-                continue
-            stem = Path(rel).stem
-            link_or_copy(src, out / "images" / "train" / f"{stem}.jpg")
-            (out / "labels" / "train" / f"{stem}.txt").write_text("", encoding="utf-8")
-            neg_count += 1
-        stat["neg_train"] = neg_count
-        print(f"负样本: {neg_count} 张（{neg_count / max(pos_train, 1):.0%} 正样本）")
-
-    # 类别名表
-    actual = sorted([d.name for d in cls_out.iterdir() if d.is_dir() and any(d.iterdir())]) if cls_out.exists() else []
-    rows = ["ClassId,Code,SignName"]
-    for i, code in enumerate(actual):
-        rows.append(f'{i},{code},"{code_to_name(code)}"')
-    (out / "signnames_tt100k.csv").write_text("\n".join(rows), encoding="utf-8")
-
-    yaml_text = (
-        f"path: {out.as_posix()}\n"
-        "train: images/train\n"
-        "val: images/val\n\n"
-        "names:\n"
-        "  0: traffic_sign\n"
+    args.yaml_out.parent.mkdir(parents=True, exist_ok=True)
+    args.yaml_out.write_text(
+        f"path: {out.resolve().as_posix()}\ntrain: images/train\nval: images/val\n"
+        "names:\n  0: traffic_sign\n",
+        encoding="utf-8",
     )
-    yaml_path = Path(args.yaml_out) if args.yaml_out else Path(__file__).resolve().parent / "data_tt100k.yaml"
-    yaml_path.parent.mkdir(parents=True, exist_ok=True)
-    yaml_path.write_text(yaml_text, encoding="utf-8")
-
-    print("完成：", dict(stat))
-    print(f"检测集：{out}")
-    print(f"分类图：{cls_out}（实际 {len(actual)} 类，裁剪 {stat['crops']} 张）")
-    print(f"配置：{yaml_path}")
-    print(f"类别表：{out / 'signnames_tt100k.csv'}")
+    print(f"检测集 {out}，配置 {args.yaml_out}")
 
 
 if __name__ == "__main__":
