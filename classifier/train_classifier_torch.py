@@ -8,7 +8,7 @@ import numpy as np
 from sklearn.model_selection import train_test_split
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -65,22 +65,31 @@ def split_samples(root, val_ratio, seed):
     return train, val, len(dirs)
 
 
-def make_loader(samples, batch, shuffle, augment=False):
-    images, targets = [], []
-    for path, label in tqdm(samples, desc="读取分类图"):
-        image = cv2.imread(str(path))
-        if image is None:
-            raise OSError(f"无法读取图片 {path}")
-        images.append(preprocess(image))
-        targets.append(label)
-        if augment:
-            # 从原始 BGR 图片生成增强样本，每张图只做一次 CLAHE 和颜色转换。
-            images.append(preprocess(random_augment(image)))
-            targets.append(label)
+class SignDataset(Dataset):
+    """原图只预处理一次。开启增强时，每轮再为每张原图生成一份随机样本。"""
 
-    inputs = torch.from_numpy(np.stack(images)).permute(0, 3, 1, 2)
-    dataset = TensorDataset(inputs, torch.tensor(targets))
-    return DataLoader(dataset, batch_size=batch, shuffle=shuffle)
+    def __init__(self, samples, augment=False):
+        self.originals = []
+        self.sources = []
+        for path, label in tqdm(samples, desc="读取分类图"):
+            image = cv2.imread(str(path))
+            if image is None:
+                raise OSError(f"无法读取图片 {path}")
+            self.originals.append((preprocess(image), label))
+            if augment:
+                self.sources.append((image, label))
+
+    def __len__(self):
+        return len(self.originals) + len(self.sources)
+
+    def __getitem__(self, index):
+        if index < len(self.originals):
+            image, label = self.originals[index]
+        else:
+            # 每次从原始 BGR 图增强，避免重复做 CLAHE 和颜色转换。
+            source, label = self.sources[index - len(self.originals)]
+            image = preprocess(random_augment(source))
+        return torch.from_numpy(image).permute(2, 0, 1), label
 
 
 def main():
@@ -107,13 +116,17 @@ def main():
 
     train, val, num_classes = split_samples(data_root, args.val_ratio, args.seed)
     print(f"类别数 {num_classes}，训练 {len(train)} 张，验证 {len(val)} 张")
-    train_loader = make_loader(train, args.batch, shuffle=True, augment=args.augment)
-    val_loader = make_loader(val, args.batch, shuffle=False)
+    train_set = SignDataset(train, augment=args.augment)
+    train_loader = DataLoader(train_set, batch_size=args.batch, shuffle=True)
+    val_loader = DataLoader(SignDataset(val), batch_size=args.batch, shuffle=False)
 
     model = TrafficSignNet(num_classes=num_classes).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=args.lr)
     sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="max", factor=0.5, patience=3)
-    crit = nn.CrossEntropyLoss()
+    # 只统计训练集原图。取样本数平方根的倒数，适度提高稀有类别的权重。
+    counts = torch.bincount(torch.tensor([label for _, label in train]), minlength=num_classes)
+    weights = counts.clamp_min(1).float().rsqrt().to(device)
+    crit = nn.CrossEntropyLoss(weight=weights)
 
     best_acc = -1.0
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
@@ -121,7 +134,7 @@ def main():
     for epoch in range(1, args.epochs + 1):
         model.train()
         total_loss = 0.0
-        seen = 0
+        total_weight = 0.0
         bar = tqdm(train_loader, desc=f"epoch {epoch}/{args.epochs}", leave=False)
         for xb, yb in bar:
             xb, yb = xb.to(device), yb.to(device)
@@ -129,9 +142,11 @@ def main():
             loss = crit(model(xb), yb)
             loss.backward()
             opt.step()
-            total_loss += loss.item() * xb.size(0)
-            seen += xb.size(0)
-            bar.set_postfix(loss=f"{total_loss / seen:.4f}")
+            # 加权交叉熵按批内样本权重之和取平均，整轮统计沿用同一口径。
+            batch_weight = weights[yb].sum().item()
+            total_loss += loss.item() * batch_weight
+            total_weight += batch_weight
+            bar.set_postfix(loss=f"{total_loss / total_weight:.4f}")
 
         model.eval()
         correct = 0
@@ -142,7 +157,7 @@ def main():
 
         acc = correct / len(val)
         sched.step(acc)
-        print(f"epoch {epoch}/{args.epochs} | loss {total_loss / seen:.4f} | val_acc {acc:.4f}")
+        print(f"epoch {epoch}/{args.epochs} | loss {total_loss / total_weight:.4f} | val_acc {acc:.4f}")
 
         if acc > best_acc:
             best_acc = acc
