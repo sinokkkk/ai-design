@@ -8,15 +8,18 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 DATASETS = {
     "german": {
         "name": "德国 GTSDB+GTSRB",
+        "imgsz": 640,
         "det": PROJECT_ROOT / "runs/detect/train2/weights/best.pt",
         "cls": PROJECT_ROOT / "output/trafficsignnet_v2.pth",
         "signnames": PROJECT_ROOT / "classifier/signnames.csv",
     },
     "china": {
         "name": "中国 TT100K",
-        "det": PROJECT_ROOT / "runs/detect/tt100k_run1/weights/best.pt",
-        "cls": PROJECT_ROOT / "output/tt100k.pth",
-        "signnames": PROJECT_ROOT / "classifier/signnames_tt100k.csv",
+        "imgsz": 2048,
+        "video_imgsz": 1024,
+        "det": PROJECT_ROOT / "runs/detect/tt100k_p2_2048-3/weights/best.pt",
+        "cls": PROJECT_ROOT / "output/tt100k_96.pth",
+        "signnames": PROJECT_ROOT / "classifier/signnames_tt100k_96.csv",
     },
 }
 

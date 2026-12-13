@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from config import DATASETS
 from pipeline.recognizer import DETECTION_CONF, Recognizer
+from pipeline.video import process_video
 
 IMG_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".ppm", ".webp")
 VIDEO_EXTS = (".mp4", ".avi", ".mov", ".mkv")
@@ -46,7 +47,7 @@ class App:
         self.root.geometry(f"{int(1180 * self.scale)}x{int(720 * self.scale)}")
 
         self.recognizer = None
-        self.preset = "german"
+        self.preset = "china"
         self.image_path = None
         self.video_path = None
         self.result_img = None
@@ -81,7 +82,7 @@ class App:
             values=list(preset_names.values()),
         )
         self.preset_box.pack(side="left")
-        self.preset_box.set(preset_names["german"])
+        self.preset_box.set(preset_names[self.preset])
         self.preset_box.bind("<<ComboboxSelected>>", self._switch_preset)
 
         ttk.Label(top, text="置信度").pack(side="left", padx=(self.px(16), self.px(4)))
@@ -119,8 +120,8 @@ class App:
 
     def _switch_preset(self, event=None):
         name_to_key = {v["name"]: k for k, v in DATASETS.items()}
-        key = name_to_key.get(self.preset_box.get(), "german")
-        if key == self.preset and self.recognizer is not None:
+        key = name_to_key[self.preset_box.get()]
+        if key == self.preset:
             return
         self.preset = key
         self.recognizer = None
@@ -191,46 +192,18 @@ class App:
                 out, items = self.recognizer.run(cv2.imread(path), conf)
                 status = f"识别完成，{len(items)} 个标志"
             else:
-                out, items, status = self._run_video(path, conf)
+                out_path = ROOT / "output" / f"pred_{Path(path).stem}.mp4"
+                out, items, frames = process_video(
+                    path, out_path, self.recognizer, conf, self._video_progress
+                )
+                status = f"已处理 {frames} 帧，已存 {out_path.name}"
             elapsed = time.perf_counter() - start
             self.queue.put(("done", out, items, f"{status}，耗时 {elapsed:.1f}s"))
         except Exception as exc:
             self.queue.put(("error", str(exc)))
 
-    def _run_video(self, path, conf):
-        cap = cv2.VideoCapture(path)
-        if not cap.isOpened():
-            raise RuntimeError("无法打开视频")
-
-        writer = cv2.VideoWriter()
-        try:
-            fps = cap.get(cv2.CAP_PROP_FPS) or 25
-            size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
-            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            out_path = ROOT / "output" / f"pred_{Path(path).stem}.mp4"
-            out_path.parent.mkdir(exist_ok=True)
-            if not writer.open(str(out_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size):
-                raise OSError(f"无法写入视频 {out_path}")
-
-            frames = 0
-            while True:
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                frames += 1
-                out, items = self.recognizer.run(frame, conf)
-                writer.write(out)
-                # 预览和右侧列表取自同一帧，优先展示最后一次识别到的标志。
-                if frames == 1 or items:
-                    preview, results = out, items
-                if frames % 25 == 0:
-                    self.queue.put(("progress", f"处理中 {frames}/{total or '?'}"))
-            if not frames:
-                raise ValueError("视频中没有可读取的帧")
-            return preview, results, f"已处理 {frames} 帧，已存 {out_path.name}"
-        finally:
-            cap.release()
-            writer.release()
+    def _video_progress(self, frames, total):
+        self.queue.put(("progress", f"处理中 {frames}/{total or '?'}"))
 
     def _poll_queue(self):
         try:
